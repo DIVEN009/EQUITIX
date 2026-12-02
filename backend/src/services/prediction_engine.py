@@ -14,10 +14,14 @@ from sqlalchemy.orm import Session
 import yfinance as yf
 
 from src.models.database_models import Stock, Prediction, DailyPrice
+from src.repositories.stock_repository import stock_repository
 from src.schemas.stock_schema import (
     PredictionItem,
     ModelBenchmarkItem,
     StockBenchmarksResponse,
+    ForecastComparisonItem,
+    ForecastAccuracySummary,
+    StockForecastAccuracyResponse,
 )
 
 logger = logging.getLogger("prediction_engine")
@@ -51,6 +55,7 @@ class PredictionEngine:
     def __init__(self) -> None:
         # Cache real walk-forward benchmark metrics per ticker: {ticker: (timestamp, response)}
         self._benchmarks_cache: Dict[str, Tuple[float, StockBenchmarksResponse]] = {}
+        self._replay_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._cache_ttl_seconds: float = 1800.0  # 30 minutes
 
     def fetch_recent_ohlcv(
@@ -425,6 +430,25 @@ class PredictionEngine:
         # Keep benchmark cache fresh
         self._benchmarks_cache[ticker] = (time.time(), benchmarks)
 
+        # Score untouched out-of-sample rows up to the latest session for Past vs Actual replay
+        X_recent_eval = np.clip(eval_scaler.transform(X_all[val_end:]), -4.0, 4.0)
+        recent_ridge_ret = np.clip(ridge_eval.predict(X_recent_eval), -0.15, 0.15)
+        recent_ens_ret = np.clip(
+            0.5 * mlp_eval.predict(X_recent_eval) + 0.5 * gbdt_eval.predict(X_recent_eval),
+            -0.15,
+            0.15,
+        )
+        self._replay_cache[ticker] = (
+            time.time(),
+            {
+                "dates": list(feat_df.index),
+                "closes": closes,
+                "val_end": val_end,
+                "ridge_ret": recent_ridge_ret,
+                "ens_ret": recent_ens_ret,
+            },
+        )
+
         return {
             "linear_prices": linear_prices,
             "neural_prices": neural_prices,
@@ -482,7 +506,11 @@ class PredictionEngine:
                 db.add(stock)
                 db.flush()
 
-            db.query(Prediction).filter(Prediction.ticker == ticker_clean).delete()
+            if forecast_dates:
+                db.query(Prediction).filter(
+                    Prediction.ticker == ticker_clean,
+                    Prediction.target_date >= forecast_dates[0],
+                ).delete(synchronize_session=False)
 
             items: List[PredictionItem] = []
             for dt, price in zip(forecast_dates, linear_prices):
@@ -596,6 +624,199 @@ class PredictionEngine:
                     description="Cross-validated L2-regularized Ridge regression baseline.",
                 ),
             ],
+        )
+
+    @staticmethod
+    def _evaluate_model_point(
+        predicted_price: Optional[float],
+        actual_close: float,
+        reference_close: float,
+    ) -> Tuple[Optional[float], Optional[bool]]:
+        """Compute signed percentage error vs actual close and whether predicted direction matched actual."""
+        if predicted_price is None or actual_close <= 0 or reference_close <= 0:
+            return None, None
+        error_pct = round(((predicted_price - actual_close) / actual_close) * 100.0, 2)
+        actual_delta = actual_close - reference_close
+        pred_delta = predicted_price - reference_close
+        if abs(actual_delta) < 1e-9:
+            hit = abs(pred_delta / reference_close) < 0.0025
+        else:
+            hit = (pred_delta >= 0) == (actual_delta >= 0)
+        return error_pct, bool(hit)
+
+    @staticmethod
+    def _aggregate_model_stats(
+        points: List[ForecastComparisonItem],
+        pred_attr: str,
+        hit_attr: str,
+    ) -> Tuple[int, int, float, float, float]:
+        """Aggregate (count, direction_hits, hit_rate_pct, avg_abs_error_pct, mae) for one model."""
+        eval_items = [p for p in points if getattr(p, pred_attr) is not None]
+        if not eval_items:
+            return 0, 0, 0.0, 0.0, 0.0
+        hits = sum(1 for p in eval_items if getattr(p, hit_attr) is True)
+        abs_pct_errs = [abs((getattr(p, pred_attr) - p.actual_close) / p.actual_close) * 100.0 for p in eval_items]
+        abs_errs = [abs(getattr(p, pred_attr) - p.actual_close) for p in eval_items]
+        n = len(eval_items)
+        return (
+            n,
+            hits,
+            round((hits / n) * 100.0, 1),
+            round(float(np.mean(abs_pct_errs)), 2),
+            round(float(np.mean(abs_errs)), 2),
+        )
+
+    def get_forecast_accuracy(
+        self,
+        ticker: str,
+        db: Optional[Session] = None,
+        horizon: int = 1,
+        lookback_days: int = 21,
+    ) -> StockForecastAccuracyResponse:
+        """
+        Compare past predictions (saved DB forecasts + zero-leakage walk-forward replay)
+        against actual market closing prices for `horizon` trading days ahead.
+        """
+        ticker_clean = ticker.upper().strip()
+        h = max(1, min(int(horizon), 7))
+        limit = max(5, min(int(lookback_days), 60))
+
+        # Ensure replay cache is populated if sufficient OHLCV history exists
+        cached_replay = self._replay_cache.get(ticker_clean)
+        if not cached_replay or (time.time() - cached_replay[0] >= self._cache_ttl_seconds):
+            ohlcv_df = self.fetch_recent_ohlcv(ticker_clean, db=db)
+            if not ohlcv_df.empty and len(ohlcv_df) >= 140:
+                self._fit_and_evaluate_walk_forward(ticker_clean, ohlcv_df)
+                cached_replay = self._replay_cache.get(ticker_clean)
+
+        # Load any persisted live historical predictions from DB
+        saved_by_date: Dict[date, Dict[str, float]] = {}
+        if db is not None:
+            try:
+                past_preds = stock_repository.get_past_predictions(
+                    db=db,
+                    ticker=ticker_clean,
+                    before_or_on=date.today(),
+                    lookback_days=max(limit * 2, 45),
+                )
+                for p in past_preds:
+                    if p.generated_at and p.generated_at.date() >= p.target_date:
+                        continue
+                    bucket = saved_by_date.setdefault(p.target_date, {})
+                    name_low = (p.model_name or "").lower()
+                    if "lstm" in name_low:
+                        bucket["lstm"] = float(p.predicted_price)
+                    else:
+                        bucket["baseline"] = float(p.predicted_price)
+            except Exception as exc:
+                logger.warning(f"Failed loading saved past predictions for {ticker_clean}: {exc}")
+
+        if not cached_replay:
+            return StockForecastAccuracyResponse(
+                ticker=ticker_clean,
+                horizon_days=h,
+                source="unavailable",
+                summary=ForecastAccuracySummary(horizon_days=h),
+                points=[],
+            )
+
+        replay = cached_replay[1]
+        dates: List[date] = replay["dates"]
+        closes: np.ndarray = replay["closes"]
+        val_end: int = replay["val_end"]
+        ridge_ret: np.ndarray = replay["ridge_ret"]
+        ens_ret: np.ndarray = replay["ens_ret"]
+
+        n = len(dates)
+        start_idx = max(val_end + h, n - limit)
+        points: List[ForecastComparisonItem] = []
+        saved_live_count = 0
+
+        for t_idx in range(start_idx, n):
+            anchor_idx = t_idx - h
+            offset = anchor_idx - val_end
+            if offset < 0 or offset >= len(ens_ret):
+                continue
+
+            target_dt = dates[t_idx]
+            actual_close = round(float(closes[t_idx]), 2)
+            ref_close = round(float(closes[anchor_idx]), 2)
+            if actual_close <= 0 or ref_close <= 0:
+                continue
+
+            lstm_pred = max(0.01, round(ref_close * (1.0 + float(ens_ret[offset, h - 1])), 2))
+            base_pred = max(0.01, round(ref_close * (1.0 + float(ridge_ret[offset, h - 1])), 2))
+            point_source = "walk_forward_replay"
+
+            # Prefer actual persisted DB forecast when available for this date (only for h == 1 or exact settled records)
+            if target_dt in saved_by_date:
+                saved = saved_by_date[target_dt]
+                if "lstm" in saved:
+                    lstm_pred = round(saved["lstm"], 2)
+                    point_source = "saved_live"
+                if "baseline" in saved:
+                    base_pred = round(saved["baseline"], 2)
+                    point_source = "saved_live"
+                if point_source == "saved_live":
+                    saved_live_count += 1
+
+            lstm_err, lstm_hit = self._evaluate_model_point(lstm_pred, actual_close, ref_close)
+            base_err, base_hit = self._evaluate_model_point(base_pred, actual_close, ref_close)
+
+            points.append(
+                ForecastComparisonItem(
+                    date=target_dt,
+                    actual_close=actual_close,
+                    reference_close=ref_close,
+                    lstm_predicted=lstm_pred,
+                    baseline_predicted=base_pred,
+                    lstm_error_pct=lstm_err,
+                    baseline_error_pct=base_err,
+                    lstm_direction_hit=lstm_hit,
+                    baseline_direction_hit=base_hit,
+                    source=point_source,
+                )
+            )
+
+        l_n, l_hits, l_rate, l_err, l_mae = self._aggregate_model_stats(
+            points, "lstm_predicted", "lstm_direction_hit"
+        )
+        _, b_hits, b_rate, b_err, b_mae = self._aggregate_model_stats(
+            points, "baseline_predicted", "baseline_direction_hit"
+        )
+
+        best_model = None
+        if points:
+            if l_rate > b_rate or (l_rate == b_rate and l_err <= b_err):
+                best_model = "LSTM_v1"
+            else:
+                best_model = "LinearReg_v1"
+
+        overall_source = (
+            "mixed"
+            if 0 < saved_live_count < len(points)
+            else ("saved_live" if saved_live_count > 0 and saved_live_count == len(points) else "walk_forward_replay")
+        )
+
+        return StockForecastAccuracyResponse(
+            ticker=ticker_clean,
+            horizon_days=h,
+            source=overall_source,
+            summary=ForecastAccuracySummary(
+                horizon_days=h,
+                total_evaluated=l_n,
+                saved_live_count=saved_live_count,
+                lstm_direction_hits=l_hits,
+                lstm_hit_rate_pct=l_rate,
+                lstm_avg_error_pct=l_err,
+                lstm_mae=l_mae,
+                baseline_direction_hits=b_hits,
+                baseline_hit_rate_pct=b_rate,
+                baseline_avg_error_pct=b_err,
+                baseline_mae=b_mae,
+                best_model=best_model,
+            ),
+            points=points,
         )
 
 

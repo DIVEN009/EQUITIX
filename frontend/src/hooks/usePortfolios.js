@@ -59,14 +59,25 @@ export const usePortfolioDetail = (portfolioId) => {
     },
   });
 
+  const syncMutation = useMutation({
+    mutationFn: () => fetchPortfolioDetailApi(portfolioId, true),
+    onSuccess: (fresh) => {
+      queryClient.setQueryData(["portfolio", portfolioId], fresh);
+      queryClient.invalidateQueries({ queryKey: ["portfolios"] });
+    },
+  });
+
   return {
     portfolio: detailQuery.data,
     isLoading: detailQuery.isLoading,
+    isFetching: detailQuery.isFetching,
     isError: detailQuery.isError,
     error: detailQuery.error,
     executeTransaction: transactionMutation.mutateAsync,
     isExecutingTx: transactionMutation.isPending,
     txError: transactionMutation.error?.response?.data?.detail || transactionMutation.error?.message,
     refetch: detailQuery.refetch,
+    syncPortfolio: syncMutation.mutateAsync,
+    isSyncing: syncMutation.isPending,
   };
 };

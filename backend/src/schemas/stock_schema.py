@@ -112,3 +112,63 @@ class ForexRatesResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class ForecastComparisonItem(BaseModel):
+    date: date
+    actual_close: float
+    reference_close: float
+    lstm_predicted: Optional[float] = None
+    baseline_predicted: Optional[float] = None
+    lstm_error_pct: Optional[float] = None
+    baseline_error_pct: Optional[float] = None
+    lstm_direction_hit: Optional[bool] = None
+    baseline_direction_hit: Optional[bool] = None
+    source: str = Field("walk_forward_replay", description="'saved_live' or 'walk_forward_replay'")
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ForecastAccuracySummary(BaseModel):
+    horizon_days: int = 1
+    total_evaluated: int = 0
+    saved_live_count: int = 0
+    lstm_direction_hits: int = 0
+    lstm_hit_rate_pct: float = 0.0
+    lstm_avg_error_pct: float = 0.0
+    lstm_mae: float = 0.0
+    baseline_direction_hits: int = 0
+    baseline_hit_rate_pct: float = 0.0
+    baseline_avg_error_pct: float = 0.0
+    baseline_mae: float = 0.0
+    best_model: Optional[str] = None
+
+
+class StockForecastAccuracyResponse(BaseModel):
+    ticker: str
+    horizon_days: int = 1
+    source: str = "walk_forward_replay"
+    summary: ForecastAccuracySummary
+    points: List[ForecastComparisonItem] = []
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class MarketOverviewItem(BaseModel):
+    ticker: str
+    company_name: str
+    sector: Optional[str] = None
+    exchange: str = "NSE"
+    currency: str = "INR"
+    current_price: Optional[float] = None
+    previous_close: Optional[float] = None
+    change: Optional[float] = None
+    change_percent: Optional[float] = None
+
+
+class MarketOverviewResponse(BaseModel):
+    total: int
+    offset: int
+    limit: int
+    has_more: bool
+    items: List[MarketOverviewItem] = []
+
+

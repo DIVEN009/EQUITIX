@@ -20,6 +20,9 @@ from src.schemas.stock_schema import (
     PredictionItem,
     StockBenchmarksResponse,
     ModelBenchmarkItem,
+    StockForecastAccuracyResponse,
+    MarketOverviewItem,
+    MarketOverviewResponse,
 )
 
 logger = logging.getLogger(__name__)
@@ -793,6 +796,142 @@ class StockService:
                 pass
 
         return prediction_engine.get_calibrated_benchmarks(ticker_clean, current_price=current_price)
+
+    def get_forecast_accuracy(
+        self,
+        ticker: str,
+        db: Optional[Session] = None,
+        horizon: int = 1,
+        days: int = 21,
+    ) -> StockForecastAccuracyResponse:
+        """
+        Retrieve Past Predictions vs. Actual Price truth ledger for a resolved ticker.
+        """
+        ticker_clean = self.resolve_canonical_ticker(ticker, db)
+        return prediction_engine.get_forecast_accuracy(
+            ticker=ticker_clean,
+            db=db,
+            horizon=horizon,
+            lookback_days=days,
+        )
+
+    _overview_quote_cache: Dict[str, tuple[float, Dict[str, Optional[float]]]] = {}
+
+    @staticmethod
+    def _fetch_overview_quote(ticker: str) -> Dict[str, Optional[float]]:
+        """Fetch lightweight current price & previous close for a single ticker."""
+        try:
+            t = yf.Ticker(ticker)
+            fi = getattr(t, "fast_info", None)
+            curr = getattr(fi, "last_price", None) if fi else None
+            prev = getattr(fi, "previous_close", None) if fi else None
+            curr_val = float(curr) if curr is not None and not math.isnan(float(curr)) and float(curr) > 0 else None
+            prev_val = float(prev) if prev is not None and not math.isnan(float(prev)) and float(prev) > 0 else None
+            if curr_val is None:
+                hist = t.history(period="5d")
+                if not hist.empty:
+                    closes = hist["Close"].dropna()
+                    if len(closes) >= 1:
+                        curr_val = float(closes.iloc[-1])
+                    if len(closes) >= 2 and prev_val is None:
+                        prev_val = float(closes.iloc[-2])
+            if curr_val is not None:
+                prev_final = prev_val if prev_val is not None else curr_val
+                chg = round(curr_val - prev_final, 2)
+                chg_pct = round((chg / prev_final) * 100.0, 2) if prev_final > 0 else 0.0
+                return {
+                    "current_price": round(curr_val, 2),
+                    "previous_close": round(prev_final, 2),
+                    "change": chg,
+                    "change_percent": chg_pct,
+                }
+        except Exception as exc:
+            logger.debug(f"Overview quote fetch failed for {ticker}: {exc}")
+        return {"current_price": None, "previous_close": None, "change": None, "change_percent": None}
+
+    def get_market_overview(
+        self,
+        db: Session,
+        offset: int = 0,
+        limit: int = 8,
+        market: str = "ALL",
+    ) -> MarketOverviewResponse:
+        """
+        Return a paginated list of popular stocks with live/cached quotes
+        for the Markets discovery grid.
+        """
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+        from src.data.popular_stocks import POPULAR_STOCKS
+
+        mkt = (market or "ALL").upper().strip()
+        if mkt in ("INDIA", "NSE", "IN"):
+            catalog = [s for s in POPULAR_STOCKS if s.get("exchange") in ("NSE", "BSE")]
+        elif mkt in ("US", "GLOBAL", "NASDAQ", "NYSE"):
+            catalog = [s for s in POPULAR_STOCKS if s.get("exchange") not in ("NSE", "BSE")]
+        else:
+            # Interleave top Indian & US leaders in the first page so the user immediately sees a rich mix
+            indian = [s for s in POPULAR_STOCKS if s.get("exchange") in ("NSE", "BSE")]
+            global_stocks = [s for s in POPULAR_STOCKS if s.get("exchange") not in ("NSE", "BSE")]
+            catalog = indian[:5] + global_stocks[:3] + indian[5:] + global_stocks[3:]
+
+        total = len(catalog)
+        slice_items = catalog[offset : offset + limit]
+
+        now = time.time()
+        to_fetch: List[str] = []
+        quotes_map: Dict[str, Dict[str, Optional[float]]] = {}
+
+        for s in slice_items:
+            sym = s["ticker"]
+            cached = self._overview_quote_cache.get(sym)
+            if cached and (now - cached[0] < 90.0):
+                quotes_map[sym] = cached[1]
+            else:
+                to_fetch.append(sym)
+
+        if to_fetch:
+            with ThreadPoolExecutor(max_workers=min(8, len(to_fetch))) as pool:
+                fetched = list(pool.map(self._fetch_overview_quote, to_fetch))
+            for sym, q in zip(to_fetch, fetched):
+                if q["current_price"] is None and db is not None:
+                    try:
+                        recent = self.repo.get_daily_prices(db, sym, days=10)
+                        if recent:
+                            curr_c = float(recent[-1].close)
+                            prev_c = float(recent[-2].close) if len(recent) >= 2 else curr_c
+                            chg = round(curr_c - prev_c, 2)
+                            chg_pct = round((chg / prev_c) * 100.0, 2) if prev_c > 0 else 0.0
+                            q = {
+                                "current_price": round(curr_c, 2),
+                                "previous_close": round(prev_c, 2),
+                                "change": chg,
+                                "change_percent": chg_pct,
+                            }
+                    except Exception:
+                        pass
+                self._overview_quote_cache[sym] = (now, q)
+                quotes_map[sym] = q
+
+        items = [
+            MarketOverviewItem(
+                ticker=s["ticker"],
+                company_name=s["company_name"],
+                sector=s.get("sector"),
+                exchange=s.get("exchange", "NSE"),
+                currency=s.get("currency", "INR"),
+                **quotes_map.get(s["ticker"], {}),
+            )
+            for s in slice_items
+        ]
+
+        return MarketOverviewResponse(
+            total=total,
+            offset=offset,
+            limit=limit,
+            has_more=(offset + len(items)) < total,
+            items=items,
+        )
 
 
 

@@ -245,5 +245,39 @@ class StockRepository:
         active_records = upcoming if upcoming else records
         return sorted(active_records, key=lambda p: (p.target_date, p.model_name))
 
+    def get_past_predictions(
+        self,
+        db: Session,
+        ticker: str,
+        before_or_on: Optional[date] = None,
+        lookback_days: int = 60,
+    ) -> List[Prediction]:
+        """
+        Retrieve settled historical predictions (latest per model_name + target_date)
+        whose target_date falls on or before `before_or_on`.
+        """
+        ticker_clean = ticker.upper().strip()
+        cutoff_end = before_or_on or date.today()
+        cutoff_start = cutoff_end - timedelta(days=lookback_days)
+
+        all_records = (
+            db.query(Prediction)
+            .filter(
+                Prediction.ticker == ticker_clean,
+                Prediction.target_date >= cutoff_start,
+                Prediction.target_date <= cutoff_end,
+            )
+            .order_by(Prediction.generated_at.desc())
+            .all()
+        )
+        seen = set()
+        records: List[Prediction] = []
+        for p in all_records:
+            key = (p.model_name, p.target_date)
+            if key not in seen:
+                seen.add(key)
+                records.append(p)
+        return sorted(records, key=lambda p: (p.target_date, p.model_name))
+
 
 stock_repository = StockRepository()

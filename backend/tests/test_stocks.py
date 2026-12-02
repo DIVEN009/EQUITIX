@@ -211,4 +211,52 @@ def test_market_status_endpoint_and_quote_enrichment():
     assert q_data["market_status"]["exchange"] == "US"
 
 
+def test_stock_forecast_accuracy_endpoint():
+    resp_1d = client.get("/api/v1/stocks/AAPL/forecast-accuracy?horizon=1&days=15")
+    assert resp_1d.status_code == 200
+    data = resp_1d.json()
+    assert data["ticker"] == "AAPL"
+    assert data["horizon_days"] == 1
+    assert "summary" in data
+    assert "points" in data
+    assert data["summary"]["horizon_days"] == 1
+
+    if len(data["points"]) > 0:
+        pt = data["points"][0]
+        assert pt["actual_close"] > 0
+        assert pt["reference_close"] > 0
+        assert pt["lstm_predicted"] > 0
+        assert pt["baseline_predicted"] > 0
+
+    resp_7d = client.get("/api/v1/stocks/AAPL/forecast-accuracy?horizon=7&days=10")
+    assert resp_7d.status_code == 200
+    assert resp_7d.json()["horizon_days"] == 7
+
+
+def test_market_overview_pagination_and_filtering():
+    resp = client.get("/api/v1/stocks/market-overview?offset=0&limit=8&market=ALL")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["offset"] == 0
+    assert data["limit"] == 8
+    assert data["total"] > 8
+    assert data["has_more"] is True
+    assert len(data["items"]) == 8
+
+    resp_p2 = client.get("/api/v1/stocks/market-overview?offset=8&limit=8&market=ALL")
+    assert resp_p2.status_code == 200
+    p2_data = resp_p2.json()
+    assert len(p2_data["items"]) == 8
+    first_tickers = {item["ticker"] for item in data["items"]}
+    second_tickers = {item["ticker"] for item in p2_data["items"]}
+    assert first_tickers.isdisjoint(second_tickers)
+
+    resp_us = client.get("/api/v1/stocks/market-overview?offset=0&limit=8&market=US")
+    assert resp_us.status_code == 200
+    for item in resp_us.json()["items"]:
+        assert item["exchange"] not in ("NSE", "BSE")
+
+
+
+
 

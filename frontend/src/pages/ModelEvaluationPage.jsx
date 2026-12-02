@@ -1,11 +1,11 @@
 import React, { useState, useMemo } from "react";
 import {
-  Cpu,
   Sparkles,
   Calendar,
   CheckCircle2,
   Sliders,
   RefreshCw,
+  History,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { fetchStockPredictionsApi } from "../api/stocks";
@@ -15,8 +15,11 @@ import {
   useStockHistory,
   useStockPredictions,
   useStockBenchmarks,
+  useStockForecastAccuracy,
 } from "../hooks/useStocks";
 import { ForecastChart } from "../components/ForecastChart";
+import { ForecastTruthLedger } from "../components/ForecastTruthLedger";
+import { usePortfolios, usePortfolioDetail } from "../hooks/usePortfolios";
 import { useCurrency } from "../utils/currency";
 
 const POPULAR_TICKERS = [
@@ -36,13 +39,15 @@ export const ModelEvaluationPage = () => {
   const { selectedTicker, setSelectedTicker } = useAuthStore();
   const [activeModel, setActiveModel] = useState("all"); // "all" | "lstm" | "linear"
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [replayHorizon, setReplayHorizon] = useState(1);
+  const [showPastOverlay, setShowPastOverlay] = useState(true);
 
   // Fetch real-time market quote
   const { data: quote } = useStockQuote(selectedTicker);
 
-  // Fetch 14-day history for anchoring the timeline
+  // Fetch 30-day history for anchoring the timeline & past overlay
   const { data: history, isLoading: isLoadingHistory, refetch: refetchHistory } =
-    useStockHistory(selectedTicker, 21);
+    useStockHistory(selectedTicker, 30);
 
   // Fetch 7-day ML predictions
   const {
@@ -53,6 +58,24 @@ export const ModelEvaluationPage = () => {
 
   // Fetch validation benchmarks
   const { data: benchmarksData, refetch: refetchBenchmarks } = useStockBenchmarks(selectedTicker);
+
+  // Fetch Past Predictions vs. Actual Price Truth Ledger
+  const {
+    data: accuracyData,
+    isLoading: isLoadingAccuracy,
+    refetch: refetchAccuracy,
+  } = useStockForecastAccuracy(selectedTicker, replayHorizon, 21);
+
+  // Active portfolio holding for selected ticker (to mark user's buy price on forecast chart)
+  const { portfolios } = usePortfolios();
+  const activePortfolioId = portfolios?.[0]?.id || null;
+  const { portfolio } = usePortfolioDetail(activePortfolioId);
+  const activeHolding = useMemo(() => {
+    const holdings = portfolio?.holdings;
+    if (!holdings || !selectedTicker) return null;
+    const sym = selectedTicker.toUpperCase().trim();
+    return holdings.find((h) => h.ticker?.toUpperCase().trim() === sym) || null;
+  }, [portfolio, selectedTicker]);
 
   // Derive today's reference price
   const currentPrice =
@@ -130,13 +153,19 @@ export const ModelEvaluationPage = () => {
   const isBothBearish = lstmPct < -0.15 && basePct < -0.15;
   const isDivergent = (lstmPct >= 0 && basePct < 0) || (lstmPct < 0 && basePct >= 0);
 
+  const getAccuracyFeedback = (pct = 0) => {
+    if (pct >= 62) return "Strong track record";
+    if (pct >= 54) return "Better than a coin flip";
+    return "Close to 50/50";
+  };
+
   const handleForceRefresh = async () => {
     if (!selectedTicker || isRefreshing) return;
     setIsRefreshing(true);
     try {
       const fresh = await fetchStockPredictionsApi(selectedTicker, true);
       queryClient.setQueryData(["stockPredictions", selectedTicker.toUpperCase().trim()], fresh);
-      await Promise.all([refetchHistory(), refetchBenchmarks()]);
+      await Promise.all([refetchHistory(), refetchBenchmarks(), refetchAccuracy()]);
     } finally {
       setIsRefreshing(false);
     }
@@ -152,7 +181,7 @@ export const ModelEvaluationPage = () => {
             <span>AI Price Predictions</span>
           </h1>
           <p className="text-xs text-brand-textMuted mt-0.5">
-            Walk-forward multi-scenario price trajectories powered by TensorFlow LSTM & Statistical baselines.
+            Next 7 market days projected by two independent AI models, plus how accurate past calls were.
           </p>
         </div>
 
@@ -199,7 +228,19 @@ export const ModelEvaluationPage = () => {
                   {selectedTicker} 7-Day Price Forecast
                 </span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  onClick={() => setShowPastOverlay((v) => !v)}
+                  className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                    showPastOverlay
+                      ? "bg-brand-emerald/15 text-brand-emerald border-brand-emerald/40"
+                      : "bg-brand-surface text-brand-textMuted border-brand-border hover:text-brand-textPrimary"
+                  }`}
+                  title="Toggle past model predictions on the historical chart"
+                >
+                  <History className="w-3 h-3" />
+                  <span>Past Calls {showPastOverlay ? "On" : "Off"}</span>
+                </button>
                 <button
                   onClick={handleForceRefresh}
                   disabled={isRefreshing || isFetchingPreds}
@@ -211,7 +252,7 @@ export const ModelEvaluationPage = () => {
                 </button>
                 <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-brand-emerald border border-brand-emerald/30 text-[10px] font-bold flex items-center gap-1 self-start sm:self-auto">
                   <CheckCircle2 className="w-3 h-3" />
-                  <span>Zero Data-Leakage Verified</span>
+                  <span>Tested on Past Data</span>
                 </span>
               </div>
             </div>
@@ -228,12 +269,12 @@ export const ModelEvaluationPage = () => {
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="font-bold text-xs">All Scenarios</span>
+                  <span className="font-bold text-xs">Both Models</span>
                   <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-brand-cardHover text-brand-textSecondary font-bold">
-                    Dual View
+                    Compare
                   </span>
                 </div>
-                <div className="text-[10px] text-brand-textMuted mt-1">Multi-Curve Plot</div>
+                <div className="text-[10px] text-brand-textMuted mt-1">Side-by-side view</div>
               </button>
 
               <button
@@ -245,12 +286,12 @@ export const ModelEvaluationPage = () => {
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="font-bold text-xs">Deep LSTM</span>
+                  <span className="font-bold text-xs">AI Pattern</span>
                   <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-brand-emerald/20 text-brand-emerald font-bold">
-                    Neural
+                    Smart AI
                   </span>
                 </div>
-                <div className="text-[10px] text-brand-textSecondary mt-1">Gated Recurrent</div>
+                <div className="text-[10px] text-brand-textSecondary mt-1">Spots price swings</div>
               </button>
 
               <button
@@ -262,12 +303,12 @@ export const ModelEvaluationPage = () => {
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="font-bold text-xs">Baseline Ridge</span>
+                  <span className="font-bold text-xs">Trend Line</span>
                   <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-brand-cyan/20 text-brand-cyan font-bold">
-                    Baseline
+                    Steady
                   </span>
                 </div>
-                <div className="text-[10px] text-brand-textSecondary mt-1">L2 Regularized</div>
+                <div className="text-[10px] text-brand-textSecondary mt-1">Follows main trend</div>
               </button>
             </div>
 
@@ -275,7 +316,7 @@ export const ModelEvaluationPage = () => {
             <div className="flex items-center justify-between pt-2 border-t border-brand-border text-xs">
               <div>
                 <div className="text-[10px] text-brand-textMuted uppercase font-semibold">
-                  Reference Anchor Price
+                  Today&apos;s Price
                 </div>
                 <div className="text-lg sm:text-xl font-black text-brand-textPrimary mt-0.5 flex items-baseline gap-2 font-mono">
                   <span>{currentPrice ? formatStock(currentPrice, selectedTicker) : "---"}</span>
@@ -295,10 +336,10 @@ export const ModelEvaluationPage = () => {
 
               <div className="text-right">
                 <div className="text-[10px] text-brand-textMuted uppercase font-semibold">
-                  Forecast Window
+                  Forecast Range
                 </div>
                 <div className="text-base sm:text-lg font-black text-brand-cyan mt-0.5 font-mono">
-                  T + 7 Trading Days
+                  Next 7 Market Days
                 </div>
               </div>
             </div>
@@ -308,6 +349,9 @@ export const ModelEvaluationPage = () => {
               <ForecastChart
                 historyData={history?.data || []}
                 predictionsData={predictionsResponse?.predictions || []}
+                pastPoints={accuracyData?.points || []}
+                showPastOverlay={showPastOverlay}
+                investedPosition={activeHolding}
                 ticker={selectedTicker}
                 activeModel={activeModel}
                 isLoading={isLoadingHistory || isLoadingPreds}
@@ -316,6 +360,16 @@ export const ModelEvaluationPage = () => {
             </div>
           </div>
 
+          {/* Past Predictions vs. Actual Price Truth Ledger */}
+          <ForecastTruthLedger
+            ticker={selectedTicker}
+            accuracyData={accuracyData}
+            horizon={replayHorizon}
+            onHorizonChange={setReplayHorizon}
+            isLoading={isLoadingAccuracy}
+            activeModel={activeModel}
+          />
+
           {/* 7-Day Day-by-Day Forecast Breakdown Table */}
           {forecastTable.length > 0 && (
             <div className="glass-panel rounded-3xl p-5 sm:p-6 space-y-4 border border-brand-border shadow-cardGlass">
@@ -323,11 +377,11 @@ export const ModelEvaluationPage = () => {
                 <div className="flex items-center gap-2">
                   <Calendar className="w-4 h-4 text-brand-cyan" />
                   <h3 className="text-xs font-bold text-brand-textPrimary uppercase tracking-wider">
-                    7-Day Multi-Output Horizon Matrix
+                    7-Day Price Forecast Table
                   </h3>
                 </div>
                 <span className="text-[10px] text-brand-textMuted font-mono">
-                  Anchor: {currentPrice ? formatStock(currentPrice, selectedTicker) : "---"}
+                  Start Price: {currentPrice ? formatStock(currentPrice, selectedTicker) : "---"}
                 </span>
               </div>
 
@@ -335,17 +389,17 @@ export const ModelEvaluationPage = () => {
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-brand-border text-[10px] text-brand-textMuted uppercase tracking-wider">
-                      <th className="pb-2.5 font-semibold">Step</th>
+                      <th className="pb-2.5 font-semibold">Day</th>
                       <th className="pb-2.5 font-semibold">Target Date</th>
-                      <th className="pb-2.5 font-semibold text-brand-emerald">LSTM Forecast</th>
-                      <th className="pb-2.5 font-semibold text-brand-cyan">Baseline Ridge</th>
-                      <th className="pb-2.5 font-semibold text-right">Spread</th>
+                      <th className="pb-2.5 font-semibold text-brand-emerald">AI Pattern</th>
+                      <th className="pb-2.5 font-semibold text-brand-cyan">Trend Line</th>
+                      <th className="pb-2.5 font-semibold text-right">Gap</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-brand-border font-mono">
                     {forecastTable.map((row) => (
                       <tr key={row.date} className="hover:bg-brand-cardHover/60 transition-colors">
-                        <td className="py-3 font-bold text-brand-textPrimary">T+{row.step}</td>
+                        <td className="py-3 font-bold text-brand-textPrimary">Day {row.step}</td>
                         <td className="py-3 text-brand-textSecondary">{row.date}</td>
                         <td className="py-3">
                           <div className="font-bold text-brand-textPrimary">
@@ -393,142 +447,142 @@ export const ModelEvaluationPage = () => {
               <div className="flex items-center gap-2">
                 <Sliders className="w-4 h-4 text-brand-emerald" />
                 <h3 className="text-xs font-bold text-brand-textPrimary uppercase tracking-wider">
-                  Model Accuracy & Benchmarks
+                  How Accurate Are They?
                 </h3>
               </div>
               <span className="text-[10px] text-brand-textMuted font-mono">
-                {benchmarksData?.test_samples || 115} Sessions
+                {benchmarksData?.test_samples || 115} Past Days
               </span>
             </div>
 
-            {/* LSTM Benchmark Card */}
+            {/* AI Pattern Card */}
             <div className="glass-panel rounded-3xl p-5 border border-brand-emerald/30 bg-emerald-500/5 space-y-3 shadow-cardGlass">
               <div className="flex items-center justify-between">
                 <div>
-                  <span className="text-xs font-bold text-brand-textPrimary">TensorFlow Deep LSTM</span>
+                  <span className="text-xs font-bold text-brand-textPrimary">AI Pattern Model</span>
                   <span className="text-[10px] text-brand-textSecondary block">
-                    60-Step Lookback Temporal Memory
+                    Learns complex price swings from 60-day history
                   </span>
                 </div>
                 <span className="px-2 py-0.5 rounded-full bg-brand-emerald text-white dark:text-brand-bg font-extrabold text-[9px]">
-                  RECOMMENDED
+                  SMART AI
                 </span>
               </div>
 
               <div className="grid grid-cols-2 gap-3 pt-3 border-t border-brand-border">
                 <div>
                   <div className="text-[10px] text-brand-textMuted uppercase font-medium">
-                    Root Mean Sq. Error
+                    Typical Price Miss
                   </div>
                   <div className="text-xl font-black text-brand-textPrimary mt-0.5 font-mono">
                     {formatStock(lstmBench.rmse, selectedTicker)}
                   </div>
                   <span className="text-[10px] text-brand-emerald font-semibold block mt-0.5">
-                    Controlled dispersion
+                    Avg gap from close
                   </span>
                 </div>
 
                 <div>
                   <div className="text-[10px] text-brand-textMuted uppercase font-medium">
-                    Directional Accuracy
+                    Right Direction Rate
                   </div>
                   <div className="text-xl font-black text-brand-emerald mt-0.5 font-mono">
                     {(lstmBench.directional_accuracy_pct ?? 0).toFixed(1)}%
                   </div>
                   <span className="text-[10px] text-brand-emerald font-semibold block mt-0.5">
-                    Classification edge
+                    {getAccuracyFeedback(lstmBench.directional_accuracy_pct)}
                   </span>
                 </div>
               </div>
 
               <div className="pt-2 border-t border-brand-border flex items-center justify-between text-[10px] text-brand-textMuted font-mono">
-                <span className="truncate max-w-[160px]">Weights: {lstmBench.weights_file}</span>
-                <span className="text-brand-emerald font-bold">Keras 3 Engine</span>
+                <span className="truncate max-w-[160px]">Engine: Neural + Boosted Trees</span>
+                <span className="text-brand-emerald font-bold">Pattern AI</span>
               </div>
             </div>
 
-            {/* Baseline Ridge Card */}
+            {/* Trend Line Card */}
             <div className="glass-panel rounded-3xl p-5 border border-brand-border space-y-3 shadow-cardGlass">
               <div className="flex items-center justify-between">
                 <div>
-                  <span className="text-xs font-bold text-brand-textPrimary">Baseline Ridge Regression</span>
+                  <span className="text-xs font-bold text-brand-textPrimary">Trend Line Model</span>
                   <span className="text-[10px] text-brand-textSecondary block">
-                    Regularized OLS Statistical Baseline
+                    Steady statistical model following price direction
                   </span>
                 </div>
                 <span className="px-2 py-0.5 rounded-full bg-brand-cardHover text-brand-textMuted font-bold text-[9px]">
-                  BASELINE
+                  STEADY
                 </span>
               </div>
 
               <div className="grid grid-cols-2 gap-3 pt-3 border-t border-brand-border">
                 <div>
                   <div className="text-[10px] text-brand-textMuted uppercase font-medium">
-                    Root Mean Sq. Error
+                    Typical Price Miss
                   </div>
                   <div className="text-xl font-black text-brand-textPrimary mt-0.5 font-mono">
                     {formatStock(baselineBench.rmse, selectedTicker)}
                   </div>
                   <span className="text-[10px] text-brand-textMuted font-semibold block mt-0.5">
-                    Linear penalty
+                    Avg gap from close
                   </span>
                 </div>
 
                 <div>
                   <div className="text-[10px] text-brand-textMuted uppercase font-medium">
-                    Directional Accuracy
+                    Right Direction Rate
                   </div>
                   <div className="text-xl font-black text-brand-textPrimary mt-0.5 font-mono">
                     {(baselineBench.directional_accuracy_pct ?? 0).toFixed(1)}%
                   </div>
                   <span className="text-[10px] text-brand-textMuted font-semibold block mt-0.5">
-                    Coin-toss boundary
+                    {getAccuracyFeedback(baselineBench.directional_accuracy_pct)}
                   </span>
                 </div>
               </div>
 
               <div className="pt-2 border-t border-brand-border flex items-center justify-between text-[10px] text-brand-textMuted font-mono">
-                <span className="truncate max-w-[160px]">Weights: {baselineBench.weights_file}</span>
-                <span className="text-brand-cyan font-bold">Scikit-Learn</span>
+                <span className="truncate max-w-[160px]">Engine: Linear Trend Model</span>
+                <span className="text-brand-cyan font-bold">Statistical</span>
               </div>
             </div>
           </div>
 
-          {/* Neural Divergence Callout Card */}
+          {/* Model Comparison Summary Card */}
           <div className="glass-panel rounded-3xl p-5 border border-cyan-500/20 bg-cyan-500/5 flex items-start gap-3.5 shadow-cardGlass">
             <Sparkles className="w-5 h-5 text-brand-cyan shrink-0 mt-0.5" />
             <div className="space-y-1">
               <h4 className="text-xs font-bold text-brand-textPrimary">
-                Quantitative Divergence: {selectedTicker}
+                What Both Models Think: {selectedTicker}
               </h4>
               <p className="text-[11px] text-brand-textSecondary leading-relaxed">
                 {isBothBullish ? (
                   <>
-                    Both walk-forward models project upward continuation for {selectedTicker} (Neural{" "}
-                    <span className="font-mono font-bold text-brand-emerald">+{lstmPct.toFixed(2)}%</span> vs. Ridge{" "}
-                    <span className="font-mono font-bold text-brand-cyan">+{basePct.toFixed(2)}%</span> over 7 trading days).
+                    Both models expect {selectedTicker} to move up over the next 7 market days (AI Pattern{" "}
+                    <span className="font-mono font-bold text-brand-emerald">+{lstmPct.toFixed(2)}%</span> vs. Trend Line{" "}
+                    <span className="font-mono font-bold text-brand-cyan">+{basePct.toFixed(2)}%</span>).
                   </>
                 ) : isBothBearish ? (
                   <>
-                    Both models signal short-term pullback / mean-reversion pressure for {selectedTicker} (Neural{" "}
-                    <span className="font-mono font-bold text-brand-red">{lstmPct.toFixed(2)}%</span> vs. Ridge{" "}
-                    <span className="font-mono font-bold text-brand-red">{basePct.toFixed(2)}%</span> over 7 trading days).
+                    Both models expect a short-term pullback for {selectedTicker} over the next 7 market days (AI Pattern{" "}
+                    <span className="font-mono font-bold text-brand-red">{lstmPct.toFixed(2)}%</span> vs. Trend Line{" "}
+                    <span className="font-mono font-bold text-brand-red">{basePct.toFixed(2)}%</span>).
                   </>
                 ) : isDivergent ? (
                   <>
-                    Models diverge on {selectedTicker}: the non-linear ensemble projects{" "}
+                    The two models disagree on {selectedTicker}: AI Pattern expects{" "}
                     <span className={`font-mono font-bold ${lstmPct >= 0 ? "text-brand-emerald" : "text-brand-red"}`}>
                       {lstmPct >= 0 ? "+" : ""}{lstmPct.toFixed(2)}%
                     </span>{" "}
-                    while linear Ridge projects{" "}
+                    while Trend Line expects{" "}
                     <span className={`font-mono font-bold ${basePct >= 0 ? "text-brand-cyan" : "text-brand-red"}`}>
                       {basePct >= 0 ? "+" : ""}{basePct.toFixed(2)}%
-                    </span>, reflecting non-linear mean-reversion vs. linear trend extrapolation.
+                    </span>. That usually happens when a stock is at a turning point—treat the forecast with extra caution.
                   </>
                 ) : (
                   <>
-                    Both models indicate range-bound consolidation for {selectedTicker} around current levels (Neural{" "}
-                    <span className="font-mono font-bold">{lstmPct >= 0 ? "+" : ""}{lstmPct.toFixed(2)}%</span>, Ridge{" "}
+                    Both models expect {selectedTicker} to stay mostly sideways over the next week (AI Pattern{" "}
+                    <span className="font-mono font-bold">{lstmPct >= 0 ? "+" : ""}{lstmPct.toFixed(2)}%</span>, Trend Line{" "}
                     <span className="font-mono font-bold">{basePct >= 0 ? "+" : ""}{basePct.toFixed(2)}%</span>).
                   </>
                 )}

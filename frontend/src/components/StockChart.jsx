@@ -10,6 +10,7 @@ import {
   Tooltip,
   CartesianGrid,
   ReferenceLine,
+  ReferenceDot,
 } from "recharts";
 import {
   TrendingUp,
@@ -20,6 +21,7 @@ import {
 } from "lucide-react";
 import { useCurrency, getStockNativeCurrency } from "../utils/currency";
 import { useSettingsStore } from "../store/settingsStore";
+import { mapBuyPointsToChartBars } from "../utils/buyMarkers";
 
 /**
  * Format raw numbers into compact readable volumes (e.g. 42.5M, 1.2B)
@@ -74,7 +76,7 @@ const formatTickDate = (dateStr, is1D = false) => {
 /**
  * Custom dark-glass tooltip matching Equitix institutional aesthetic
  */
-const CustomTooltip = ({ active, payload, is1D = false, previousClose = null }) => {
+const CustomTooltip = ({ active, payload, is1D = false, previousClose = null, buyPrice = null }) => {
   const { formatRaw } = useCurrency();
   if (active && payload && payload.length) {
     const data = payload[0].payload;
@@ -82,6 +84,7 @@ const CustomTooltip = ({ active, payload, is1D = false, previousClose = null }) 
     const isBullish = refPrice != null ? data.close >= refPrice : data.close >= data.open;
     const change = refPrice != null ? data.close - refPrice : data.close - data.open;
     const changePct = refPrice ? (change / refPrice) * 100 : 0;
+    const vsBuyPct = buyPrice && buyPrice > 0 ? ((data.close - buyPrice) / buyPrice) * 100 : null;
 
     return (
       <div className="bg-brand-surface/95 backdrop-blur-md border border-brand-border rounded-2xl p-3.5 shadow-2xl text-xs space-y-2.5 min-w-[210px] pointer-events-none text-brand-textPrimary">
@@ -152,6 +155,32 @@ const CustomTooltip = ({ active, payload, is1D = false, previousClose = null }) 
             </span>
           </div>
         </div>
+
+        {vsBuyPct !== null && (
+          <div className="pt-1.5 border-t border-brand-border flex items-center justify-between text-[11px]">
+            <span className="text-brand-textMuted">vs Your Buy ({formatRaw(buyPrice)}):</span>
+            <span className={`font-bold font-mono ${vsBuyPct >= 0 ? "text-brand-emerald" : "text-brand-red"}`}>
+              {vsBuyPct >= 0 ? "+" : ""}
+              {vsBuyPct.toFixed(2)}%
+            </span>
+          </div>
+        )}
+
+        {Array.isArray(data.buyEvents) && data.buyEvents.length > 0 && (
+          <div className="pt-1.5 border-t border-brand-border space-y-1">
+            {data.buyEvents.map((ev, idx) => (
+              <div key={ev.id || idx} className="flex items-center justify-between text-[11px]">
+                <span className="text-amber-500 font-bold flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-amber-500" />
+                  Bought {ev.shares} sh:
+                </span>
+                <span className="font-bold font-mono text-amber-500">
+                  {formatRaw(ev.y)}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     );
   }
@@ -221,6 +250,7 @@ export const StockChart = ({
   currentPrice = null,
   lastRefreshedAt = null,
   currency: stockCurrency = null,
+  investedPosition = null,
   isLoading = false,
   error = null,
   onRetry = null,
@@ -240,6 +270,14 @@ export const StockChart = ({
       ? Number((Number(currentPrice) * conversionRate).toFixed(2))
       : null;
 
+  const convertedBuyPrice =
+    investedPosition?.average_price != null &&
+    !isNaN(investedPosition.average_price) &&
+    Number(investedPosition.average_price) > 0 &&
+    Number(investedPosition.shares) > 0
+      ? Number((Number(investedPosition.average_price) * conversionRate).toFixed(2))
+      : null;
+
   const is1D =
     timeframe === "1D" ||
     (data.length > 0 &&
@@ -248,6 +286,7 @@ export const StockChart = ({
   // Chart render mode: "area" (smooth neon) | "line" (precision) | "candles" (OHLC)
   const [chartMode, setChartMode] = useState("area");
   const [showVolume, setShowVolume] = useState(true);
+  const [showBuyLine, setShowBuyLine] = useState(true);
 
   // Derive metrics and bounds from data converted to active display currency
   const {
@@ -376,6 +415,18 @@ export const StockChart = ({
       max = Math.max(max, convertedPrevClose);
     }
 
+    const latestCloseForBounds = convertedCurrentPrice ?? processedData[processedData.length - 1]?.close ?? max;
+    const isBuyLineWithinReasonableRange =
+      showBuyLine &&
+      convertedBuyPrice != null &&
+      latestCloseForBounds > 0 &&
+      Math.abs(convertedBuyPrice - latestCloseForBounds) / latestCloseForBounds <= 0.35;
+
+    if (isBuyLineWithinReasonableRange) {
+      min = Math.min(min, convertedBuyPrice);
+      max = Math.max(max, convertedBuyPrice);
+    }
+
     const priceSpan = max - min;
     // Institutional 20% vertical padding for 1D ensures price curve floats freely without ceiling/floor clipping
     const paddingFactor = is1D ? 0.20 : 0.08;
@@ -418,7 +469,49 @@ export const StockChart = ({
       periodChangePercent: changePct,
       isPositive: change >= 0,
     };
-  }, [data, conversionRate, convertedPrevClose, convertedCurrentPrice, lastRefreshedAt, is1D, chartMode]);
+  }, [data, conversionRate, convertedPrevClose, convertedCurrentPrice, convertedBuyPrice, showBuyLine, lastRefreshedAt, is1D, chartMode]);
+
+  const latestRefPrice =
+    convertedCurrentPrice ?? chartData[chartData.length - 1]?.close ?? null;
+  const buyDelta =
+    convertedBuyPrice != null && latestRefPrice != null
+      ? latestRefPrice - convertedBuyPrice
+      : null;
+  const buyDeltaPct =
+    convertedBuyPrice != null && convertedBuyPrice > 0 && buyDelta != null
+      ? (buyDelta / convertedBuyPrice) * 100
+      : null;
+  const isAboveBuy = buyDelta != null ? buyDelta >= 0 : true;
+  const buyLineVisibleInChart =
+    showBuyLine &&
+    convertedBuyPrice != null &&
+    convertedBuyPrice >= minPrice &&
+    convertedBuyPrice <= maxPrice;
+
+  const buyMarkers = useMemo(() => {
+    if (!showBuyLine || !investedPosition?.buy_points?.length || chartData.length === 0) {
+      return [];
+    }
+    return mapBuyPointsToChartBars(
+      investedPosition.buy_points,
+      chartData,
+      conversionRate,
+      is1D
+    );
+  }, [showBuyLine, investedPosition, chartData, conversionRate, is1D]);
+
+  const enrichedChartData = useMemo(() => {
+    if (buyMarkers.length === 0) return chartData;
+    const byX = new Map();
+    buyMarkers.forEach((m) => {
+      const list = byX.get(m.x) || [];
+      list.push(m);
+      byX.set(m.x, list);
+    });
+    return chartData.map((d) =>
+      byX.has(d.date) ? { ...d, buyEvents: byX.get(d.date) } : d
+    );
+  }, [chartData, buyMarkers]);
 
   const { theme } = useSettingsStore();
   const isDark = theme === "dark";
@@ -508,26 +601,46 @@ export const StockChart = ({
   return (
     <div className="space-y-3">
       {/* Chart Top Utility Bar: Mode selector & Period Performance */}
-      <div className="flex items-center justify-between text-xs px-1">
-        {/* Period Net Return Pill */}
-        <div className="flex items-center gap-2">
-          <span className="text-[11px] text-brand-textMuted">
-            {is1D ? "Session Return:" : "Period Return:"}
-          </span>
-          <span
-            className={`font-bold flex items-center gap-1 ${
-              isPositive ? "text-brand-emerald" : "text-brand-red"
-            }`}
-          >
-            {isPositive ? (
-              <TrendingUp className="w-3.5 h-3.5" />
-            ) : (
-              <TrendingDown className="w-3.5 h-3.5" />
-            )}
-            {isPositive ? "+" : ""}
-            {formatRaw(periodChange)} ({isPositive ? "+" : ""}
-            {periodChangePercent.toFixed(2)}%)
-          </span>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-1">
+        {/* Period Net Return Pill + Active Position Status */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] text-brand-textMuted">
+              {is1D ? "Session Return:" : "Period Return:"}
+            </span>
+            <span
+              className={`font-bold flex items-center gap-1 ${
+                isPositive ? "text-brand-emerald" : "text-brand-red"
+              }`}
+            >
+              {isPositive ? (
+                <TrendingUp className="w-3.5 h-3.5" />
+              ) : (
+                <TrendingDown className="w-3.5 h-3.5" />
+              )}
+              {isPositive ? "+" : ""}
+              {formatRaw(periodChange)} ({isPositive ? "+" : ""}
+              {periodChangePercent.toFixed(2)}%)
+            </span>
+          </div>
+
+          {convertedBuyPrice != null && buyDeltaPct != null && (
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[10px] font-bold font-mono ${
+                isAboveBuy
+                  ? "bg-emerald-500/10 text-brand-emerald border-brand-emerald/30"
+                  : "bg-red-500/10 text-brand-red border-brand-red/30"
+              }`}
+              title={`Your avg buy price is ${formatRaw(convertedBuyPrice)} across ${investedPosition.shares} shares`}
+            >
+              <span>Your Buy: {formatRaw(convertedBuyPrice)}</span>
+              <span>•</span>
+              <span>
+                {isAboveBuy ? "Above" : "Below"} ({isAboveBuy ? "+" : ""}
+                {buyDeltaPct.toFixed(2)}%)
+              </span>
+            </span>
+          )}
         </div>
 
         {/* View Mode Switcher [Area | Line | Candles] */}
@@ -569,7 +682,7 @@ export const StockChart = ({
       <div className="w-full h-64 sm:h-72 md:h-80 lg:h-[380px] select-none">
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart
-            data={chartData}
+            data={enrichedChartData}
             margin={{ top: 14, right: convertedPrevClose != null ? 36 : 12, left: -20, bottom: 0 }}
           >
             <defs>
@@ -599,6 +712,27 @@ export const StockChart = ({
                   fill: "#94A3B8",
                   fontSize: 10,
                   fontWeight: 600,
+                  offset: 6,
+                }}
+              />
+            )}
+
+            {/* User's Invested Average Buy Price Horizontal Marker */}
+            {buyLineVisibleInChart && (
+              <ReferenceLine
+                yAxisId="price"
+                y={convertedBuyPrice}
+                stroke={isAboveBuy ? bullishColor : bearishColor}
+                strokeDasharray="6 3"
+                strokeWidth={1.8}
+                label={{
+                  value: `Your Buy ${formatRaw(convertedBuyPrice)} (${
+                    isAboveBuy ? "▲ +" : "▼ "
+                  }${buyDeltaPct?.toFixed(2) ?? "0.00"}%)`,
+                  position: isAboveBuy ? "insideBottomLeft" : "insideTopLeft",
+                  fill: isAboveBuy ? bullishColor : bearishColor,
+                  fontSize: 10,
+                  fontWeight: 700,
                   offset: 6,
                 }}
               />
@@ -634,7 +768,15 @@ export const StockChart = ({
               orientation="right"
             />
 
-            <Tooltip content={<CustomTooltip is1D={is1D} previousClose={convertedPrevClose} />} />
+            <Tooltip
+              content={
+                <CustomTooltip
+                  is1D={is1D}
+                  previousClose={convertedPrevClose}
+                  buyPrice={showBuyLine ? convertedBuyPrice : null}
+                />
+              }
+            />
 
             {/* Volume sub-overlay bars */}
             {showVolume && (
@@ -700,6 +842,33 @@ export const StockChart = ({
                 )}
               />
             )}
+
+            {/* Exact Buy Execution Dot Markers */}
+            {buyMarkers.map((m) =>
+              m.y >= minPrice && m.y <= maxPrice ? (
+                <ReferenceDot
+                  key={m.id}
+                  yAxisId="price"
+                  x={m.x}
+                  y={m.y}
+                  r={5.5}
+                  fill="#F59E0B"
+                  stroke={isDark ? "#0A0E17" : "#FFFFFF"}
+                  strokeWidth={2}
+                  label={
+                    buyMarkers.length <= 3
+                      ? {
+                          value: "BUY",
+                          position: "top",
+                          fill: "#F59E0B",
+                          fontSize: 9,
+                          fontWeight: 800,
+                        }
+                      : undefined
+                  }
+                />
+              ) : null
+            )}
           </ComposedChart>
         </ResponsiveContainer>
       </div>
@@ -719,6 +888,21 @@ export const StockChart = ({
               <span className="w-3 border-t border-dashed border-slate-400 inline-block" />
               Prev Close: {symbol}{convertedPrevClose}
             </span>
+          )}
+          {convertedBuyPrice != null && (
+            <button
+              onClick={() => setShowBuyLine((prev) => !prev)}
+              className={`flex items-center gap-1.5 font-mono cursor-pointer transition-opacity ${
+                showBuyLine ? "opacity-100" : "opacity-45 line-through"
+              } ${isAboveBuy ? "text-brand-emerald" : "text-brand-red"}`}
+              title="Toggle your buy-price line on the chart"
+            >
+              <span
+                className="w-3 border-t-2 border-dashed inline-block"
+                style={{ borderColor: isAboveBuy ? bullishColor : bearishColor }}
+              />
+              Your Buy: {formatRaw(convertedBuyPrice)}
+            </button>
           )}
           <button
             onClick={() => setShowVolume((prev) => !prev)}

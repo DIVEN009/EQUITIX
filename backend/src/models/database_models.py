@@ -31,6 +31,7 @@ class Portfolio(Base):
 
     user = relationship("User", back_populates="portfolios")
     holdings = relationship("Holding", back_populates="portfolio", cascade="all, delete-orphan")
+    transactions = relationship("Transaction", back_populates="portfolio", cascade="all, delete-orphan")
 
 
 # --- STOCKS & MARKET DATA ---
@@ -97,4 +98,23 @@ class Prediction(Base):
     # Composite Index to quickly look up predictions for a stock on a specific date
     __table_args__ = (
         Index("idx_pred_ticker_date", "ticker", "target_date"),
+    )
+
+
+class Transaction(Base):
+    __tablename__ = "transactions"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    portfolio_id = Column(UUID(as_uuid=True), ForeignKey("portfolios.id", ondelete="CASCADE"), nullable=False, index=True)
+    ticker = Column(String, ForeignKey("stocks.ticker"), nullable=False, index=True)
+    action = Column(String, nullable=False)  # "BUY" | "SELL"
+    shares = Column(Numeric(12, 4), nullable=False)
+    price = Column(Numeric(12, 2), nullable=False)
+    executed_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    portfolio = relationship("Portfolio", back_populates="transactions")
+    stock = relationship("Stock")
+
+    __table_args__ = (
+        Index("idx_tx_portfolio_ticker", "portfolio_id", "ticker", "executed_at"),
     )

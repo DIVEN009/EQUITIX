@@ -24,11 +24,13 @@ export const createPortfolioApi = async ({ name, initial_cash }) => {
   return response.data;
 };
 
-export const fetchPortfolioDetailApi = async (portfolioId) => {
+export const fetchPortfolioDetailApi = async (portfolioId, refresh = false) => {
   if (useAuthStore.getState().isDemo) {
-    return demoFetchPortfolioDetail(portfolioId);
+    return demoFetchPortfolioDetail(portfolioId, refresh);
   }
-  const response = await apiClient.get(`/portfolios/${portfolioId}`);
+  const response = await apiClient.get(`/portfolios/${portfolioId}`, {
+    params: refresh ? { refresh: true } : undefined,
+  });
   return response.data;
 };
 

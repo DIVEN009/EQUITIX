@@ -11,7 +11,7 @@ export const Navigation = () => {
   const tabs = [
     { id: "dashboard", label: "Portfolio", icon: Briefcase },
     { id: "market", label: "Markets", icon: LineChart },
-    { id: "models", label: "ML Models", icon: Brain },
+    { id: "models", label: "AI Forecasts", icon: Brain },
   ];
 
   return (

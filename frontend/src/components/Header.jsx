@@ -25,7 +25,7 @@ export const Header = ({ onOpenSettings }) => {
   const navItems = [
     { id: "dashboard", label: "Portfolio" },
     { id: "market", label: "Markets" },
-    { id: "models", label: "ML Models" },
+    { id: "models", label: "AI Forecasts" },
   ];
 
   // Close menu on outside click

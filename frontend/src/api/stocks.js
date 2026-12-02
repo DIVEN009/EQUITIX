@@ -72,6 +72,20 @@ export const fetchStockBenchmarksApi = async (ticker) => {
 };
 
 /**
+ * Fetch past predictions vs actual closing prices ledger and accuracy summary.
+ * @param {string} ticker - e.g. "AAPL"
+ * @param {number} [horizon=1] - Lead days (1 to 7)
+ * @param {number} [days=21] - Number of recent sessions
+ */
+export const fetchStockForecastAccuracyApi = async (ticker, horizon = 1, days = 21) => {
+  if (!ticker) throw new Error("Ticker is required");
+  const response = await apiClient.get(`/stocks/${ticker.toUpperCase()}/forecast-accuracy`, {
+    params: { horizon, days },
+  });
+  return response.data;
+};
+
+/**
  * Fetch real-time market open/closed status, session information, and next open schedule.
  * @param {string} [ticker]
  * @param {string} [exchange]
@@ -82,6 +96,19 @@ export const fetchMarketStatusApi = async (ticker, exchange) => {
       ...(ticker ? { ticker: ticker.toUpperCase() } : {}),
       ...(exchange ? { exchange: exchange.toUpperCase() } : {}),
     },
+  });
+  return response.data;
+};
+
+/**
+ * Fetch a paginated list of popular stocks with live prices for the Markets grid.
+ * @param {number} [offset=0]
+ * @param {number} [limit=8]
+ * @param {string} [market="ALL"]
+ */
+export const fetchMarketOverviewApi = async (offset = 0, limit = 8, market = "ALL") => {
+  const response = await apiClient.get("/stocks/market-overview", {
+    params: { offset, limit, market },
   });
   return response.data;
 };

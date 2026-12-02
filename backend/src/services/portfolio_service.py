@@ -1,8 +1,12 @@
+import logging
 import math
-from typing import List
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from typing import Dict, List, Optional
 from uuid import UUID
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
+import yfinance as yf
 
 from src.models.database_models import Portfolio, Holding
 from src.repositories.portfolio_repository import PortfolioRepository, portfolio_repository
@@ -10,10 +14,33 @@ from src.repositories.stock_repository import StockRepository, stock_repository
 from src.schemas.portfolio_schema import (
     PortfolioCreate,
     TransactionCreate,
+    BuyPointItem,
     HoldingResponse,
     PortfolioListItem,
     PortfolioSummaryResponse,
 )
+
+logger = logging.getLogger(__name__)
+
+
+def _fetch_live_quote_price(ticker: str) -> Optional[float]:
+    """Fetch latest market price for a single ticker via yfinance with safe fallback."""
+    try:
+        t = yf.Ticker(ticker)
+        fi = getattr(t, "fast_info", None)
+        last_p = getattr(fi, "last_price", None) if fi else None
+        if last_p is not None:
+            val = float(last_p)
+            if not math.isnan(val) and val > 0:
+                return round(val, 2)
+        hist = t.history(period="5d")
+        if not hist.empty:
+            val = float(hist["Close"].dropna().iloc[-1])
+            if not math.isnan(val) and val > 0:
+                return round(val, 2)
+    except Exception as exc:
+        logger.debug(f"Live quote fetch failed for {ticker}: {exc}")
+    return None
 
 
 class PortfolioService:
@@ -68,10 +95,12 @@ class PortfolioService:
         db: Session,
         portfolio_id: UUID,
         user_id: UUID,
+        refresh_live: bool = False,
     ) -> PortfolioSummaryResponse:
         """
         Compute real-time summary for a portfolio, including holdings,
         current market prices, unrealized profit & loss, and percentage return.
+        When `refresh_live=True`, fetches fresh quotes from yfinance for all holdings.
         """
         portfolio = self.portfolio_repo.get_portfolio_by_id(db, portfolio_id=portfolio_id, user_id=user_id)
         if not portfolio:
@@ -79,6 +108,49 @@ class PortfolioService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Portfolio not found or access denied.",
             )
+
+        live_prices: Dict[str, float] = {}
+        if refresh_live and portfolio.holdings:
+            tickers = list({h.ticker.upper().strip() for h in portfolio.holdings})
+            with ThreadPoolExecutor(max_workers=min(6, len(tickers))) as pool:
+                results = list(pool.map(_fetch_live_quote_price, tickers))
+            today = date.today()
+            for sym, price_val in zip(tickers, results):
+                if price_val is not None:
+                    live_prices[sym] = price_val
+                    try:
+                        self.stock_repo.upsert_daily_prices(
+                            db,
+                            ticker=sym,
+                            records=[{"date": today, "close": price_val}],
+                        )
+                    except Exception as exc:
+                        logger.debug(f"Could not cache live price for {sym}: {exc}")
+
+        # Collect active open BUY points per ticker (resetting whenever a position was fully closed)
+        open_buys_by_ticker: dict[str, List[BuyPointItem]] = {}
+        running_shares_by_ticker: dict[str, float] = {}
+        for t in self.portfolio_repo.get_portfolio_transactions(db, portfolio_id=portfolio.id):
+            sym = t.ticker.upper().strip()
+            qty = float(t.shares)
+            if t.action == "BUY":
+                running_shares_by_ticker[sym] = running_shares_by_ticker.get(sym, 0.0) + qty
+                open_buys_by_ticker.setdefault(sym, []).append(
+                    BuyPointItem(
+                        id=t.id,
+                        ticker=sym,
+                        shares=qty,
+                        price=float(t.price),
+                        executed_at=t.executed_at,
+                    )
+                )
+            elif t.action == "SELL":
+                remaining = running_shares_by_ticker.get(sym, 0.0) - qty
+                if remaining <= 1e-5:
+                    running_shares_by_ticker[sym] = 0.0
+                    open_buys_by_ticker[sym] = []
+                else:
+                    running_shares_by_ticker[sym] = remaining
 
         holdings_responses: List[HoldingResponse] = []
         total_holdings_value = 0.0
@@ -89,16 +161,18 @@ class PortfolioService:
             shares = float(holding.shares)
             avg_price = float(holding.average_price)
 
-            # Determine latest price from DailyPrice or fallback to average price
-            latest_price_rec = self.stock_repo.get_latest_daily_price(db, ticker)
-            raw_close = None
-            if latest_price_rec and latest_price_rec.close is not None:
-                try:
-                    c = float(latest_price_rec.close)
-                    if not math.isnan(c) and c > 0:
-                        raw_close = c
-                except (ValueError, TypeError):
-                    pass
+            # Prefer freshly fetched live price when syncing; otherwise use latest DailyPrice or average price
+            sym_upper = ticker.upper().strip()
+            raw_close = live_prices.get(sym_upper)
+            if raw_close is None:
+                latest_price_rec = self.stock_repo.get_latest_daily_price(db, ticker)
+                if latest_price_rec and latest_price_rec.close is not None:
+                    try:
+                        c = float(latest_price_rec.close)
+                        if not math.isnan(c) and c > 0:
+                            raw_close = c
+                    except (ValueError, TypeError):
+                        pass
 
             if raw_close is not None:
                 current_price = raw_close
@@ -135,6 +209,7 @@ class PortfolioService:
                     current_value=current_val,
                     unrealized_pnl=unrealized_pnl,
                     unrealized_pnl_percent=unrealized_pnl_pct,
+                    buy_points=open_buys_by_ticker.get(ticker.upper().strip(), []),
                 )
             )
 
@@ -218,6 +293,15 @@ class PortfolioService:
                     average_price=tx.price,
                 )
 
+            self.portfolio_repo.record_transaction(
+                db=db,
+                portfolio_id=portfolio_id,
+                ticker=ticker,
+                action="BUY",
+                shares=tx.shares,
+                price=tx.price,
+            )
+
         elif tx.action == "SELL":
             existing_holding = self.portfolio_repo.get_holding(db, portfolio_id, ticker)
             if not existing_holding or float(existing_holding.shares) < tx.shares:
@@ -241,6 +325,15 @@ class PortfolioService:
                     shares=remaining_shares,
                     average_price=float(existing_holding.average_price),
                 )
+
+            self.portfolio_repo.record_transaction(
+                db=db,
+                portfolio_id=portfolio_id,
+                ticker=ticker,
+                action="SELL",
+                shares=tx.shares,
+                price=tx.price,
+            )
 
         return self.get_portfolio_detail(db, portfolio_id=portfolio_id, user_id=user_id)
 

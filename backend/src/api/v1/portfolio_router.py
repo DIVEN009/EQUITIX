@@ -1,6 +1,6 @@
 from typing import List
 from uuid import UUID
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from src.api.deps import get_current_user
@@ -59,6 +59,7 @@ def create_portfolio(
 )
 def get_portfolio(
     portfolio_id: UUID,
+    refresh: bool = Query(False, description="Fetch fresh live market quotes for all holdings"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> PortfolioSummaryResponse:
@@ -66,6 +67,7 @@ def get_portfolio(
         db=db,
         portfolio_id=portfolio_id,
         user_id=current_user.id,
+        refresh_live=refresh,
     )
 
 

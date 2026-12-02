@@ -40,8 +40,15 @@ export const DashboardPage = () => {
   // Derive active portfolio ID cleanly without effect cascading render
   const activePortfolioId = selectedPortfolioId || (portfolios.length > 0 ? portfolios[0].id : null);
 
-  const { portfolio, isLoading: isLoadingDetail, executeTransaction, isExecutingTx, txError, refetch } =
-    usePortfolioDetail(activePortfolioId);
+  const {
+    portfolio,
+    isFetching: isFetchingDetail,
+    executeTransaction,
+    isExecutingTx,
+    txError,
+    syncPortfolio,
+    isSyncing,
+  } = usePortfolioDetail(activePortfolioId);
 
   const handleOpenTx = (ticker = "AAPL", action = "BUY", price = null, shares = null) => {
     setTxInitialTicker(ticker);
@@ -66,6 +73,25 @@ export const DashboardPage = () => {
       "Order Executed",
       `${txData.action} ${txData.shares} ${txData.ticker} executed at ${formatStock(txData.price, txData.ticker)}.`
     );
+  };
+
+  const handleSyncPortfolio = async () => {
+    if (!activePortfolioId || isSyncing) return;
+    try {
+      const updated = await syncPortfolio();
+      const count = updated?.holdings?.length || 0;
+      toast.success(
+        "Portfolio Synced",
+        count > 0
+          ? `Updated live market prices for ${count} ${count === 1 ? "holding" : "holdings"}.`
+          : "Portfolio balance is up to date."
+      );
+    } catch (err) {
+      toast.error(
+        "Sync Failed",
+        err?.response?.data?.detail || err?.message || "Could not refresh live prices."
+      );
+    }
   };
 
   if (isLoadingPortfolios) {
@@ -107,7 +133,7 @@ export const DashboardPage = () => {
         <div>
           <h2 className="text-xl font-bold text-brand-textPrimary">Create Your First Portfolio</h2>
           <p className="text-xs text-brand-textMuted mt-1 max-w-xs mx-auto">
-            Allocate virtual paper cash to simulate quantitative holdings, test predictions, and track alpha.
+            Add virtual cash to practice trading, test AI price forecasts, and track your returns.
           </p>
         </div>
         <button
@@ -202,11 +228,13 @@ export const DashboardPage = () => {
                 </span>
               </div>
               <button
-                onClick={() => refetch()}
-                className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-brand-emerald/10 text-brand-emerald border border-brand-emerald/20 text-xs font-bold hover:bg-brand-emerald/20 transition-colors cursor-pointer"
+                onClick={handleSyncPortfolio}
+                disabled={isSyncing || isFetchingDetail}
+                className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-brand-emerald/10 text-brand-emerald border border-brand-emerald/20 text-xs font-bold hover:bg-brand-emerald/20 transition-colors cursor-pointer disabled:opacity-60"
+                title="Fetch latest market prices for all holdings"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingDetail ? "animate-spin" : ""}`} />
-                <span>Sync</span>
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing || isFetchingDetail ? "animate-spin" : ""}`} />
+                <span>{isSyncing ? "Syncing..." : "Sync"}</span>
               </button>
             </div>
 
@@ -522,15 +550,15 @@ export const DashboardPage = () => {
               <Sparkles className="w-5 h-5 text-brand-emerald shrink-0" />
               <div>
                 <h4 className="text-xs font-bold text-brand-textPrimary flex items-center gap-1.5">
-                  <span>Predictive Rebalancing</span>
+                  <span>Smart Portfolio Tip</span>
                   <span className="badge-emerald !text-[9px]">Active</span>
                 </h4>
-                <span className="text-[10px] text-brand-textMuted">LSTM Multi-Factor Optimization</span>
+                <span className="text-[10px] text-brand-textMuted">Powered by AI Pattern Forecasts</span>
               </div>
             </div>
 
             <p className="text-xs text-brand-textSecondary leading-relaxed pt-1">
-              Equitix neural models suggest optimizing portfolio variance by maintaining balanced exposure across large-cap tech. Walk-forward forecasts indicate positive momentum.
+              Keep a balanced mix across sectors and check the 7-day AI forecasts before adding more to a single stock.
             </p>
 
             <button

@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List, Literal, Optional
+from typing import List, Literal, Optional, Union
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -20,6 +20,16 @@ class TransactionCreate(BaseModel):
     price: float = Field(..., gt=0, description="Execution price per share")
 
 
+class BuyPointItem(BaseModel):
+    id: Optional[Union[UUID, str]] = None
+    ticker: str
+    shares: float
+    price: float
+    executed_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class HoldingResponse(BaseModel):
     id: UUID
     ticker: str
@@ -31,6 +41,7 @@ class HoldingResponse(BaseModel):
     current_value: float
     unrealized_pnl: float
     unrealized_pnl_percent: float
+    buy_points: List[BuyPointItem] = []
 
     model_config = ConfigDict(from_attributes=True)
 

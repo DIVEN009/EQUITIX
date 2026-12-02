@@ -139,3 +139,46 @@ def test_prediction_engine_walk_forward_two_sided():
     for m in res["benchmarks"].models:
         assert m.rmse > 0
         assert 0.0 <= m.directional_accuracy_pct <= 100.0
+
+
+def test_prediction_engine_forecast_accuracy_replay():
+    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+    from unittest.mock import patch
+    from src.services.prediction_engine import PredictionEngine
+
+    engine = PredictionEngine()
+    dates = pd.date_range(start="2024-01-01", periods=260, freq="B")
+    rng = np.random.default_rng(11)
+    closes = 200.0 + np.cumsum(rng.normal(0.15, 1.5, size=260))
+    df = pd.DataFrame(
+        {
+            "Open": closes - 0.3,
+            "High": closes + 0.8,
+            "Low": closes - 0.8,
+            "Close": closes,
+            "Volume": np.full(260, 1_500_000.0),
+        },
+        index=[d.date() for d in dates],
+    )
+
+    with patch.object(engine, "fetch_recent_ohlcv", return_value=df):
+        acc_1d = engine.get_forecast_accuracy("TEST_REPLAY", db=None, horizon=1, lookback_days=15)
+        acc_7d = engine.get_forecast_accuracy("TEST_REPLAY", db=None, horizon=7, lookback_days=15)
+
+    assert acc_1d.ticker == "TEST_REPLAY"
+    assert acc_1d.horizon_days == 1
+    assert len(acc_1d.points) == 15
+    assert acc_1d.summary.total_evaluated == 15
+    assert 0.0 <= acc_1d.summary.lstm_hit_rate_pct <= 100.0
+    assert 0.0 <= acc_1d.summary.baseline_hit_rate_pct <= 100.0
+    assert acc_1d.summary.best_model in ("LSTM_v1", "LinearReg_v1")
+
+    assert acc_7d.horizon_days == 7
+    assert len(acc_7d.points) == 15
+    for pt in acc_1d.points:
+        assert pt.actual_close > 0
+        assert pt.reference_close > 0
+        assert pt.lstm_predicted > 0
+        assert pt.baseline_predicted > 0
+        assert pt.lstm_direction_hit in (True, False)
+        assert pt.baseline_direction_hit in (True, False)

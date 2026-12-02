@@ -9,7 +9,15 @@
  * by the browser engine, returning the user to the login screen and wiping all demo data.
  */
 
+import { fetchStockQuoteApi } from "../api/stocks";
+
 const DEMO_STORAGE_KEY = "equitix_demo_portfolios";
+
+const daysAgoIso = (days) => {
+  const d = new Date();
+  d.setDate(d.getDate() - days);
+  return d.toISOString();
+};
 
 const getInitialDemoPortfolios = () => [
   {
@@ -30,6 +38,9 @@ const getInitialDemoPortfolios = () => [
         current_value: 4642.0,
         unrealized_pnl: 232.0,
         unrealized_pnl_percent: 5.26,
+        buy_points: [
+          { id: "demo-tx-1", ticker: "AAPL", shares: 20, price: 220.5, executed_at: daysAgoIso(7) },
+        ],
       },
       {
         id: "demo-h-2",
@@ -42,6 +53,9 @@ const getInitialDemoPortfolios = () => [
         current_value: 4998.0,
         unrealized_pnl: 623.0,
         unrealized_pnl_percent: 14.24,
+        buy_points: [
+          { id: "demo-tx-2", ticker: "NVDA", shares: 35, price: 125.0, executed_at: daysAgoIso(10) },
+        ],
       },
       {
         id: "demo-h-3",
@@ -54,6 +68,9 @@ const getInitialDemoPortfolios = () => [
         current_value: 149250.0,
         unrealized_pnl: 6750.0,
         unrealized_pnl_percent: 4.74,
+        buy_points: [
+          { id: "demo-tx-3", ticker: "RELIANCE.NS", shares: 50, price: 2850.0, executed_at: daysAgoIso(6) },
+        ],
       },
       {
         id: "demo-h-4",
@@ -66,6 +83,9 @@ const getInitialDemoPortfolios = () => [
         current_value: 6427.5,
         unrealized_pnl: 277.5,
         unrealized_pnl_percent: 4.51,
+        buy_points: [
+          { id: "demo-tx-4", ticker: "MSFT", shares: 15, price: 410.0, executed_at: daysAgoIso(5) },
+        ],
       },
     ],
   },
@@ -167,9 +187,10 @@ export const demoCreatePortfolio = async ({ name, initial_cash }) => {
 };
 
 /**
- * Retrieve detailed summary & live holdings of a demo portfolio
+ * Retrieve detailed summary & live holdings of a demo portfolio.
+ * When `refresh=true`, fetches live market quotes for all holdings.
  */
-export const demoFetchPortfolioDetail = async (portfolioId) => {
+export const demoFetchPortfolioDetail = async (portfolioId, refresh = false) => {
   const portfolios = loadPortfoliosFromSession();
   let target = portfolios.find((p) => p.id === portfolioId);
   if (!target && portfolios.length > 0) {
@@ -180,6 +201,32 @@ export const demoFetchPortfolioDetail = async (portfolioId) => {
     savePortfoliosToSession(defaults);
     return computePortfolioSummary(defaults[0]);
   }
+
+  if (refresh && Array.isArray(target.holdings) && target.holdings.length > 0) {
+    await Promise.all(
+      target.holdings.map(async (h) => {
+        try {
+          const quote = await fetchStockQuoteApi(h.ticker);
+          const livePrice = Number(quote?.current_price);
+          if (livePrice && livePrice > 0) {
+            const shares = Number(h.shares) || 0;
+            const invested = Number(h.invested_value) || shares * (Number(h.average_price) || 0);
+            const currVal = Math.round(shares * livePrice * 100) / 100;
+            const pnl = Math.round((currVal - invested) * 100) / 100;
+            h.current_price = Math.round(livePrice * 100) / 100;
+            h.current_value = currVal;
+            h.unrealized_pnl = pnl;
+            h.unrealized_pnl_percent =
+              invested > 0 ? Math.round((pnl / invested) * 10000) / 100 : 0;
+          }
+        } catch {
+          // Keep existing cached price if offline
+        }
+      })
+    );
+    savePortfoliosToSession(portfolios);
+  }
+
   return computePortfolioSummary(target);
 };
 
@@ -219,6 +266,13 @@ export const demoExecuteTransaction = async ({ portfolioId, ticker, action, shar
     portfolio.cash_balance -= totalAmount;
 
     let holding = portfolio.holdings.find((h) => h.ticker.toUpperCase() === cleanTicker);
+    const buyEvent = {
+      id: `demo-tx-${Date.now()}`,
+      ticker: cleanTicker,
+      shares: parsedShares,
+      price: parsedPrice,
+      executed_at: new Date().toISOString(),
+    };
     if (holding) {
       const prevShares = holding.shares;
       const prevInvested = holding.invested_value;
@@ -235,6 +289,7 @@ export const demoExecuteTransaction = async ({ portfolioId, ticker, action, shar
         holding.invested_value > 0
           ? Math.round((holding.unrealized_pnl / holding.invested_value) * 10000) / 100
           : 0;
+      holding.buy_points = [...(holding.buy_points || []), buyEvent];
     } else {
       portfolio.holdings.push({
         id: `demo-h-${Date.now()}`,
@@ -247,6 +302,7 @@ export const demoExecuteTransaction = async ({ portfolioId, ticker, action, shar
         current_value: Math.round(totalAmount * 100) / 100,
         unrealized_pnl: 0,
         unrealized_pnl_percent: 0,
+        buy_points: [buyEvent],
       });
     }
   } else if (action === "SELL") {

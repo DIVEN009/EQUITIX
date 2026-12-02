@@ -58,6 +58,10 @@ def test_portfolio_lifecycle_and_pnl(auth_header):
     assert h["shares"] == 10.0
     assert h["average_price"] == 150.0
     assert h["invested_value"] == 1500.0
+    assert len(h["buy_points"]) == 1
+    assert h["buy_points"][0]["price"] == 150.0
+    assert h["buy_points"][0]["shares"] == 10.0
+    assert h["buy_points"][0]["executed_at"] is not None
 
     # 4. Buy 10 more shares of AAPL at $200.00 (Weighted average: (1500 + 2000)/20 = 175.0)
     buy2_resp = client.post(
@@ -73,6 +77,8 @@ def test_portfolio_lifecycle_and_pnl(auth_header):
     assert h2["shares"] == 20.0
     assert h2["average_price"] == 175.0
     assert h2["invested_value"] == 3500.0
+    assert len(h2["buy_points"]) == 2
+    assert [bp["price"] for bp in h2["buy_points"]] == [150.0, 200.0]
 
     # 5. Reject BUY with insufficient funds
     poor_buy = client.post(
@@ -91,6 +97,15 @@ def test_portfolio_lifecycle_and_pnl(auth_header):
     )
     assert excess_sell.status_code == 400
     assert "Insufficient shares" in excess_sell.json()["detail"]
+
+    # 6b. Sync live quote via refresh=true and confirm P&L updates
+    from unittest.mock import patch
+    with patch("src.services.portfolio_service._fetch_live_quote_price", return_value=210.0):
+        sync_resp = client.get(f"/api/v1/portfolios/{p_id}?refresh=true", headers=auth_header)
+        assert sync_resp.status_code == 200
+        sync_data = sync_resp.json()
+        assert sync_data["holdings"][0]["current_price"] == 210.0
+        assert sync_data["holdings"][0]["unrealized_pnl"] == 700.0
 
     # 7. Partial SELL: Sell 5 shares of AAPL at $220.00 (Proceeds: $1,100)
     sell_resp = client.post(

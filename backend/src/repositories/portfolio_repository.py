@@ -1,8 +1,9 @@
 from __future__ import annotations
+from datetime import datetime, timezone
 from typing import List, Optional, Union
 from uuid import UUID
 from sqlalchemy.orm import Session, joinedload
-from src.models.database_models import Portfolio, Holding
+from src.models.database_models import Portfolio, Holding, Transaction
 
 
 class PortfolioRepository:
@@ -147,6 +148,50 @@ class PortfolioRepository:
     def delete_holding(self, db: Session, holding: Holding) -> None:
         db.delete(holding)
         db.commit()
+
+    def record_transaction(
+        self,
+        db: Session,
+        portfolio_id: Union[UUID, str],
+        ticker: str,
+        action: str,
+        shares: float,
+        price: float,
+    ) -> Transaction:
+        if isinstance(portfolio_id, str):
+            try:
+                portfolio_id = UUID(portfolio_id)
+            except (ValueError, TypeError):
+                pass
+        tx = Transaction(
+            portfolio_id=portfolio_id,
+            ticker=ticker.upper().strip(),
+            action=action.upper().strip(),
+            shares=round(shares, 4),
+            price=round(price, 2),
+            executed_at=datetime.now(timezone.utc),
+        )
+        db.add(tx)
+        db.commit()
+        db.refresh(tx)
+        return tx
+
+    def get_portfolio_transactions(
+        self,
+        db: Session,
+        portfolio_id: Union[UUID, str],
+    ) -> List[Transaction]:
+        if isinstance(portfolio_id, str):
+            try:
+                portfolio_id = UUID(portfolio_id)
+            except (ValueError, TypeError):
+                return []
+        return (
+            db.query(Transaction)
+            .filter(Transaction.portfolio_id == portfolio_id)
+            .order_by(Transaction.executed_at.asc())
+            .all()
+        )
 
 
 portfolio_repository = PortfolioRepository()

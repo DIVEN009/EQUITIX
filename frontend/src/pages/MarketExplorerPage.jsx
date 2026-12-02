@@ -31,6 +31,7 @@ import { StockChart } from "../components/StockChart";
 import { TransactionModal } from "../components/TransactionModal";
 import { MarketStatusBanner } from "../components/MarketStatusBanner";
 import { MarketScheduleModal } from "../components/MarketScheduleModal";
+import { MarketOverviewGrid } from "../components/MarketOverviewGrid";
 import { calculateMarketStatus } from "../utils/marketSchedule";
 import { toast } from "../store/toastStore";
 import { useCurrency, getStockNativeCurrency } from "../utils/currency";
@@ -102,11 +103,18 @@ export const MarketExplorerPage = () => {
     }
   };
 
-  // Portfolios for quick Buy modal execution
+  // Portfolios for quick Buy modal execution & active position marker
   const { portfolios } = usePortfolios();
   const activePortfolioId = portfolios?.[0]?.id || null;
   const { portfolio, executeTransaction, isExecutingTx, txError } =
     usePortfolioDetail(activePortfolioId);
+
+  const activeHolding = React.useMemo(() => {
+    const holdings = portfolio?.holdings;
+    if (!holdings || !selectedTicker) return null;
+    const sym = selectedTicker.toUpperCase().trim();
+    return holdings.find((h) => h.ticker?.toUpperCase().trim() === sym) || null;
+  }, [portfolio, selectedTicker]);
 
   // Market Queries
   const {
@@ -769,6 +777,7 @@ export const MarketExplorerPage = () => {
                 currentPrice={currentPrice}
                 lastRefreshedAt={lastRefreshedAt}
                 currency={effectiveCurrency}
+                investedPosition={activeHolding}
                 isLoading={isLoadingHistory}
                 error={historyError}
                 onRetry={handleInstantRefresh}
@@ -929,13 +938,13 @@ export const MarketExplorerPage = () => {
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-brand-textPrimary flex items-center gap-2">
-                    <span>Equitix Machine Learning Intelligence</span>
+                    <span>Equitix AI Price Outlook</span>
                     <span className="text-[9px] px-2 py-0.5 rounded-full bg-brand-emerald/20 text-brand-emerald font-extrabold tracking-wider">
-                      7-DAY HORIZON
+                      NEXT 7 DAYS
                     </span>
                   </h3>
                   <span className="text-[11px] text-brand-textSecondary block">
-                    Walk-Forward Multi-Output Neural Network Inference
+                    Short-term price forecast based on recent market trends
                   </span>
                 </div>
               </div>
@@ -952,7 +961,7 @@ export const MarketExplorerPage = () => {
             {mlForecast ? (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-brand-border">
                 <div className="p-3 rounded-2xl bg-brand-surface border border-brand-border shadow-xs">
-                  <span className="text-[10px] text-brand-textMuted uppercase font-semibold">Directional Bias</span>
+                  <span className="text-[10px] text-brand-textMuted uppercase font-semibold">Expected Direction</span>
                   <div className="mt-1 flex items-center gap-2">
                     <span
                       className={`text-xs font-black px-2.5 py-0.5 rounded-md ${
@@ -977,30 +986,37 @@ export const MarketExplorerPage = () => {
                 </div>
 
                 <div className="p-3 rounded-2xl bg-brand-surface border border-brand-border shadow-xs">
-                  <span className="text-[10px] text-brand-textMuted uppercase font-semibold">Target Price (T+7)</span>
+                  <span className="text-[10px] text-brand-textMuted uppercase font-semibold">7-Day Target Price</span>
                   <div className="mt-1 text-sm font-black text-brand-textPrimary font-mono">
                     {formatStock(mlForecast.targetPrice, selectedTicker)}
                   </div>
                 </div>
 
                 <div className="p-3 rounded-2xl bg-brand-surface border border-brand-border shadow-xs">
-                  <span className="text-[10px] text-brand-textMuted uppercase font-semibold">Inference Model</span>
+                  <span className="text-[10px] text-brand-textMuted uppercase font-semibold">Model Used</span>
                   <div className="mt-1 text-xs font-bold text-brand-cyan truncate font-mono">
-                    {mlForecast.modelName || "Deep LSTM"}
+                    {mlForecast.modelName?.toLowerCase().includes("lstm") ? "AI Pattern" : "Trend Line"}
                   </div>
                 </div>
               </div>
             ) : (
               <div className="pt-2 border-t border-brand-border flex items-center justify-between text-xs text-brand-textMuted">
-                <span>Deep LSTM batch inference generating daily forecasts.</span>
-                <span className="text-[10px] text-brand-emerald font-semibold">Active Cron</span>
+                <span>AI Pattern model is preparing daily price forecasts.</span>
+                <span className="text-[10px] text-brand-emerald font-semibold">Auto Updated</span>
               </div>
             )}
           </div>
         </div>
 
-        {/* Right Sidebar Column (4 cols): Quick Trade + Watchlist + FX Rates */}
+        {/* Right Sidebar Column (4 cols): Explore Stocks + Quick Trade + Watchlist + FX Rates */}
         <div className="lg:col-span-4 space-y-6">
+          {/* Vertical Multi-Stock List (8 stocks + Load More) */}
+          <MarketOverviewGrid
+            selectedTicker={selectedTicker}
+            onSelectTicker={handleSelectTicker}
+            holdings={portfolio?.holdings || []}
+          />
+
           {/* Quick Trade / Action Card */}
           <div className="glass-panel rounded-3xl p-6 space-y-5 border border-brand-border shadow-cardGlass">
             <div className="flex items-center justify-between">
@@ -1040,6 +1056,40 @@ export const MarketExplorerPage = () => {
                   {formatPortfolio(portfolio?.cash_balance || 0, "INR")}
                 </span>
               </div>
+
+              {activeHolding && Number(activeHolding.shares) > 0 && (() => {
+                const avgBuy = Number(activeHolding.average_price) || 0;
+                const liveNative = currentPrice || Number(activeHolding.current_price) || 0;
+                const posDeltaPct = avgBuy > 0 ? ((liveNative - avgBuy) / avgBuy) * 100 : 0;
+                const posAbove = posDeltaPct >= 0;
+                return (
+                  <div className="pt-2 mt-1 border-t border-brand-border space-y-1.5">
+                    <div className="flex justify-between items-center text-xs">
+                      <span className="text-brand-textMuted">Your Shares</span>
+                      <span className="font-bold text-brand-textPrimary font-mono">
+                        {activeHolding.shares} shares
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-center text-xs">
+                      <span className="text-brand-textMuted">Your Buy Avg</span>
+                      <span className="font-bold text-brand-textPrimary font-mono">
+                        {formatStock(avgBuy, selectedTicker, 2, quote?.currency)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-center text-xs">
+                      <span className="text-brand-textMuted">Market vs Buy</span>
+                      <span
+                        className={`font-bold font-mono ${
+                          posAbove ? "text-brand-emerald" : "text-brand-red"
+                        }`}
+                      >
+                        {posAbove ? "Above" : "Below"} ({posAbove ? "+" : ""}
+                        {posDeltaPct.toFixed(2)}%)
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Action Buttons */}

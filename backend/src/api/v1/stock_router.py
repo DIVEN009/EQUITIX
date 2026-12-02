@@ -10,6 +10,8 @@ from src.schemas.stock_schema import (
     StockPredictionsResponse,
     StockSearchItem,
     StockBenchmarksResponse,
+    StockForecastAccuracyResponse,
+    MarketOverviewResponse,
     ForexRatesResponse,
     MarketStatusResponse,
 )
@@ -92,6 +94,22 @@ def get_market_status(
 
 
 @router.get(
+    "/market-overview",
+    response_model=MarketOverviewResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get paginated popular stocks overview",
+    description="Retrieve a paginated slice of popular Indian & Global stocks with live quotes for the Markets grid.",
+)
+def get_market_overview(
+    offset: int = Query(0, ge=0, description="Pagination offset"),
+    limit: int = Query(8, ge=1, le=20, description="Number of stocks per page"),
+    market: str = Query("ALL", description="Filter by market: ALL, NSE, or US"),
+    db: Session = Depends(get_db),
+) -> MarketOverviewResponse:
+    return stock_service.get_market_overview(db=db, offset=offset, limit=limit, market=market)
+
+
+@router.get(
     "/{ticker}",
     response_model=StockSummaryResponse,
     status_code=status.HTTP_200_OK,
@@ -164,4 +182,23 @@ def get_stock_benchmarks(
     db: Session = Depends(get_db),
 ) -> StockBenchmarksResponse:
     return stock_service.get_stock_benchmarks(ticker=ticker, db=db)
+
+
+@router.get(
+    "/{ticker}/forecast-accuracy",
+    response_model=StockForecastAccuracyResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get past predictions vs actual price ledger",
+    description=(
+        "Compare past walk-forward and saved forecasts against actual market closes, "
+        "including direction hit rate and average percentage error."
+    ),
+)
+def get_stock_forecast_accuracy(
+    ticker: str,
+    horizon: int = Query(1, ge=1, le=7, description="Forecast lead horizon in trading days (1 to 7)"),
+    days: int = Query(21, ge=5, le=60, description="Number of recent trading sessions to evaluate"),
+    db: Session = Depends(get_db),
+) -> StockForecastAccuracyResponse:
+    return stock_service.get_forecast_accuracy(ticker=ticker, db=db, horizon=horizon, days=days)
 

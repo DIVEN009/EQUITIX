@@ -5,6 +5,7 @@ import {
   searchStocksApi,
   fetchStockPredictionsApi,
   fetchStockBenchmarksApi,
+  fetchStockForecastAccuracyApi,
   fetchMarketStatusApi,
 } from "../api/stocks";
 
@@ -86,6 +87,24 @@ export const useStockBenchmarks = (ticker) => {
     queryFn: () => fetchStockBenchmarksApi(normalizedTicker),
     enabled: Boolean(normalizedTicker),
     staleTime: 1000 * 60 * 30, // 30 minutes cache
+    retry: 1,
+  });
+};
+
+/**
+ * Hook to retrieve past predictions vs actual market closes (Truth Ledger).
+ * @param {string} ticker
+ * @param {number} [horizon=1]
+ * @param {number} [days=21]
+ */
+export const useStockForecastAccuracy = (ticker, horizon = 1, days = 21) => {
+  const normalizedTicker = ticker?.toUpperCase()?.trim();
+
+  return useQuery({
+    queryKey: ["stockForecastAccuracy", normalizedTicker, horizon, days],
+    queryFn: () => fetchStockForecastAccuracyApi(normalizedTicker, horizon, days),
+    enabled: Boolean(normalizedTicker),
+    staleTime: 1000 * 60 * 15, // 15 minutes cache
     retry: 1,
   });
 };
